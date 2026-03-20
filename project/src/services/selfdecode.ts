@@ -1,6 +1,19 @@
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
+/**
+ * Supabase Edge Functions validate `Authorization` as a JWT.
+ * Publishable keys (`sb_publishable_...`) are not JWTs → 401 "Invalid Token or Protected Header formatting".
+ * Use the **anon public JWT** from Dashboard → Settings → API (starts with `eyJ`), via this env or as `VITE_SUPABASE_ANON_KEY`.
+ */
+function getSupabaseJwtForEdgeFunctions(): string {
+  const explicit = import.meta.env.VITE_SUPABASE_FUNCTIONS_JWT?.trim();
+  if (explicit) return explicit;
+  const anon = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() ?? '';
+  if (anon.startsWith('eyJ')) return anon;
+  return '';
+}
+
 export interface GenomeFileListItem {
   id: string;
   filename: string;
@@ -113,26 +126,96 @@ export interface CreateGenomeFileJobRequest {
   reverse_file_id?: string;
 }
 
+/** SelfDecode B2B: POST /report-job/regenerate/regenerate-all/ */
+export type ReportRegenerateDesiredStatus = 'report_generated' | 'pdf_generated';
+
+export interface ReportJobRegenerateAllRequest {
+  profile_id: string;
+  desired_status: ReportRegenerateDesiredStatus;
+  pdf_file_name?: string;
+  pdf_config?: Record<string, unknown>;
+}
+
+export type ReportJobStatusFilter =
+  | 'failed_downloading_file'
+  | 'failed_file_processing'
+  | 'failed_pdf'
+  | 'failed_report_gen'
+  | 'failed_uploading_file'
+  | 'file_processed'
+  | 'init'
+  | 'pdf_generated'
+  | 'profile_upserted'
+  | 'report_generated'
+  | 'waiting_file_processing'
+  | 'waiting_pdf'
+  | 'waiting_report_gen';
+
+/** GET /report-job/ query params */
+export interface ReportJobListParams {
+  created_at_gte?: string;
+  created_at_lte?: string;
+  profile_id?: string[];
+  report_id?: string[];
+  status?: ReportJobStatusFilter;
+}
+
+export interface ReportJob {
+  id: string;
+  user_id?: string;
+  status?: string;
+  handling_failed?: boolean;
+  profile_id?: string;
+  report_id?: string;
+  desired_status?: string;
+  error?: string;
+  pdf_url?: string | null;
+  pdf_file_name?: string;
+  created_at?: string;
+  finished_at?: string | null;
+  report_requested_at?: string | null;
+  pdf_requested_at?: string | null;
+  pdf_config?: Record<string, unknown>;
+  profile_report_id?: string | null;
+  [key: string]: unknown;
+}
+
 class SelfDecodeAPI {
   private proxyURL: string;
+  private readonly functionsJwt: string;
 
   constructor() {
-    this.proxyURL = `${SUPABASE_URL}/functions/v1/selfdecode-proxy`;
+    // In dev, use same-origin path so Vite can proxy to Supabase (avoids CORS preflight failures).
+    this.proxyURL = import.meta.env.DEV
+      ? '/functions/v1/selfdecode-proxy'
+      : `${SUPABASE_URL}/functions/v1/selfdecode-proxy`;
+
+    this.functionsJwt = getSupabaseJwtForEdgeFunctions();
 
     console.log('SelfDecode API Configuration:', {
       proxyURL: this.proxyURL,
       hasSupabaseUrl: !!SUPABASE_URL,
       hasSupabaseKey: !!SUPABASE_ANON_KEY,
+      hasEdgeFunctionsJwt: !!this.functionsJwt,
+      devProxy: import.meta.env.DEV,
     });
 
     if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
       throw new Error('Supabase configuration is missing');
     }
+
+    if (!this.functionsJwt) {
+      throw new Error(
+        'Edge Functions need a JWT anon key. If VITE_SUPABASE_ANON_KEY is sb_publishable_..., add ' +
+          'VITE_SUPABASE_FUNCTIONS_JWT to .env.local with the anon "public" JWT from Supabase Dashboard → Settings → API (starts with eyJ).',
+      );
+    }
   }
 
   private getProxyHeaders(): Record<string, string> {
     return {
-      'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+      Authorization: `Bearer ${this.functionsJwt}`,
+      apikey: this.functionsJwt,
       'Content-Type': 'application/json',
     };
   }
@@ -148,11 +231,29 @@ class SelfDecodeAPI {
       body: JSON.stringify(body || {}),
     });
 
-    const result = await response.json();
+    let result: Record<string, unknown>;
+    try {
+      result = (await response.json()) as Record<string, unknown>;
+    } catch {
+      throw new Error(`Proxy returned non-JSON (HTTP ${response.status})`);
+    }
 
     console.log('Proxy response:', result);
 
-    if (!result.ok) {
+    // Supabase gateway errors (e.g. function not deployed): { code, message }
+    if (!response.ok) {
+      const msg =
+        (typeof result.message === 'string' && result.message) ||
+        (typeof result.error === 'string' && result.error) ||
+        response.statusText ||
+        `HTTP ${response.status}`;
+      const code = typeof result.code === 'string' ? result.code : undefined;
+      console.error('Proxy HTTP error:', { status: response.status, result });
+      throw new Error(code ? `${code}: ${msg}` : msg);
+    }
+
+    // Edge function wrapper: { ok, status, statusText, data, error }
+    if (result.ok === false) {
       const errorDetails = {
         status: result.status,
         statusText: result.statusText,
@@ -160,12 +261,12 @@ class SelfDecodeAPI {
         data: result.data,
       };
       console.error('API request failed:', errorDetails);
-
+      const data = result.data as Record<string, unknown> | undefined;
       throw new Error(
-        result.data?.detail ||
-        result.data?.message ||
-        result.error ||
-        result.statusText ||
+        (typeof data?.detail === 'string' && data.detail) ||
+        (typeof data?.message === 'string' && data.message) ||
+        (typeof result.error === 'string' && result.error) ||
+        (typeof result.statusText === 'string' && result.statusText) ||
         JSON.stringify(errorDetails)
       );
     }
@@ -175,7 +276,7 @@ class SelfDecodeAPI {
 
   async listGenomeFiles(): Promise<GenomeFileListItem[]> {
     try {
-      const data = await this.proxyRequest('/genome-file/', 'GET');
+      const data = await this.proxyRequest('genome_file_list');
       return Array.isArray(data) ? data : (data.files || []);
     } catch (error) {
       console.error('Error listing genome files:', error);
@@ -185,7 +286,7 @@ class SelfDecodeAPI {
 
   async bulkUploadGenomeFiles(request: BulkUploadRequest): Promise<BulkUploadResponse> {
     try {
-      return await this.proxyRequest('/genome-file/bulk-upload/', 'POST', request);
+      return await this.proxyRequest('genome_file_bulk_upload', request);
     } catch (error) {
       console.error('Error uploading genome files:', error);
       throw error;
@@ -194,7 +295,7 @@ class SelfDecodeAPI {
 
   async getJobStatus(jobId: string): Promise<JobStatusResponse> {
     try {
-      return await this.proxyRequest(`/genome-file/job/${jobId}/`, 'GET');
+      return await this.proxyRequest('genome_file_job_get', { id: jobId });
     } catch (error) {
       console.error('Error getting job status:', error);
       throw error;
@@ -377,6 +478,42 @@ class SelfDecodeAPI {
       return await this.proxyRequest('genome_file_get', { id: fileId });
     } catch (error) {
       console.error('Error getting genome file:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Regenerate all failed or outdated reports for a profile (Health Reports API).
+   */
+  async regenerateAllReports(
+    request: ReportJobRegenerateAllRequest,
+  ): Promise<ReportJob[]> {
+    try {
+      const data = await this.proxyRequest('report_job_generate_all', request);
+      return Array.isArray(data) ? data : [];
+    } catch (error) {
+      console.error('Error regenerating reports:', error);
+      throw error;
+    }
+  }
+
+  /** GET /report-job/{id}/ — single report job (fresher pdf_url, etc.) */
+  async getReportJob(jobId: string): Promise<ReportJob> {
+    try {
+      return await this.proxyRequest('report_job_get', { id: jobId });
+    } catch (error) {
+      console.error('Error getting report job:', error);
+      throw error;
+    }
+  }
+
+  /** GET /report-job/ — list report jobs */
+  async listReportJobs(params?: ReportJobListParams): Promise<ReportJob[]> {
+    try {
+      const data = await this.proxyRequest('report_job_list', params ?? {});
+      return Array.isArray(data) ? data : [];
+    } catch (error) {
+      console.error('Error listing report jobs:', error);
       throw error;
     }
   }

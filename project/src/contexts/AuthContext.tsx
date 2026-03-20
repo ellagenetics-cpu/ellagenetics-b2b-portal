@@ -60,7 +60,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .maybeSingle();
 
       if (error) throw error;
-      setUserProfile(data);
+      if (!data) {
+        // When email confirmation is enabled, signUp may not create a session immediately.
+        // In that case, we defer creating the `users` row until the user is authenticated.
+        const { data: authUserData, error: authUserError } = await supabase.auth.getUser();
+        if (authUserError) throw authUserError;
+
+        const authUser = authUserData.user;
+        const metadataFullName = (authUser.user_metadata as any)?.full_name;
+        const email = authUser.email ?? '';
+
+        const fullNameToUse =
+          typeof metadataFullName === 'string' && metadataFullName.trim()
+            ? metadataFullName.trim()
+            : email
+              ? email.split('@')[0]
+              : 'User';
+
+        const { data: inserted, error: insertError } = await supabase
+          .from('users')
+          .insert({
+            id: userId,
+            email,
+            full_name: fullNameToUse,
+          })
+          .select('*')
+          .maybeSingle();
+
+        if (insertError) throw insertError;
+        setUserProfile(inserted);
+      } else {
+        setUserProfile(data);
+      }
 
       const { data: profileData, error: profileError } = await supabase
         .from('selfdecode_profiles')
@@ -100,22 +131,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signUp = async (email: string, password: string, fullName: string) => {
-    const { data, error } = await supabase.auth.signUp({
+    const { error } = await supabase.auth.signUp({
       email,
       password,
+      // Store name so we can populate the `users` row once the user is authenticated
+      // (after email confirmation, if enabled).
+      options: { data: { full_name: fullName } },
     });
 
     if (error) throw error;
-
-    if (data.user) {
-      const { error: profileError } = await supabase.from('users').insert({
-        id: data.user.id,
-        email,
-        full_name: fullName,
-      });
-
-      if (profileError) throw profileError;
-    }
   };
 
   const signOut = async () => {

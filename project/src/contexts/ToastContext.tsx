@@ -11,8 +11,8 @@ interface Toast {
 }
 
 interface ToastContextType {
-  showSuccess: (message: string | ReactNode, persist?: boolean) => void;
-  showError: (message: string | ReactNode) => void;
+  showSuccess: (message: string | ReactNode, persist?: boolean) => string;
+  showError: (message: string | ReactNode) => string;
   removeToast: (id: string) => void;
 }
 
