@@ -335,14 +335,6 @@ export function Dashboard() {
     return profile ? profile.name : 'Unknown Profile';
   };
 
-  const formatFileSize = (bytes: number) => {
-    if (bytes === 0) return '0 Bytes';
-    const k = 1024;
-    const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
-  };
-
   const handleProfileSort = (field: 'name' | 'email' | 'birth_year' | 'created_at') => {
     if (profileSortField === field) {
       setProfileSortDirection(profileSortDirection === 'asc' ? 'desc' : 'asc');
