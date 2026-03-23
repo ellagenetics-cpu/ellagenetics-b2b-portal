@@ -283,11 +283,19 @@ Deno.serve(async (req: Request) => {
         targetUrl = `${SELFDECODE_RESOURCE_BASE_URL}/genome-file-job/${bodyData?.id}/`;
         method = "GET";
         break;
-      case "genome_file_job_create":
+      case "genome_file_job_create": {
         targetUrl = `${SELFDECODE_RESOURCE_BASE_URL}/genome-file-job/`;
         method = "POST";
-        body = JSON.stringify(bodyData);
+        // Only writable fields (avoid sending stray keys that trigger 400).
+        const payload: Record<string, string> = {};
+        if (bodyData?.profile_id) payload.profile_id = String(bodyData.profile_id);
+        if (bodyData?.file_id) payload.file_id = String(bodyData.file_id);
+        if (bodyData?.reverse_file_id) {
+          payload.reverse_file_id = String(bodyData.reverse_file_id);
+        }
+        body = JSON.stringify(payload);
         break;
+      }
       case "genome_file_list":
         targetUrl = `${SELFDECODE_RESOURCE_BASE_URL}/genome-file/`;
         if (bodyData) {
