@@ -14,6 +14,67 @@ function getSupabaseJwtForEdgeFunctions(): string {
   return '';
 }
 
+/** Parse SelfDecode / DRF-style JSON error bodies into a single message. */
+function formatSelfDecodeErrorData(data: unknown): string | null {
+  if (data == null || typeof data !== 'object') return null;
+  const d = data as Record<string, unknown>;
+
+  if (typeof d.detail === 'string' && d.detail.trim()) return d.detail.trim();
+  if (Array.isArray(d.detail)) {
+    const parts = d.detail.filter((x) => typeof x === 'string') as string[];
+    if (parts.length) return parts.join('; ');
+  }
+
+  if (typeof d.message === 'string' && d.message.trim()) return d.message.trim();
+
+  const fieldParts: string[] = [];
+  for (const [key, v] of Object.entries(d)) {
+    if (key === 'detail' || key === 'message') continue;
+    if (Array.isArray(v) && v.every((x) => typeof x === 'string')) {
+      fieldParts.push(`${key}: ${(v as string[]).join(', ')}`);
+    } else if (typeof v === 'string' && v.trim()) {
+      fieldParts.push(`${key}: ${v}`);
+    }
+  }
+  if (fieldParts.length) return fieldParts.join('; ');
+  return null;
+}
+
+function normalizePresignedUploadResponse(data: unknown): PresignedPostURL {
+  if (data == null || typeof data !== 'object') {
+    throw new Error('Invalid presigned upload response from SelfDecode (not an object).');
+  }
+  const raw = data as Record<string, unknown>;
+  const nested =
+    raw.data && typeof raw.data === 'object' ? (raw.data as Record<string, unknown>) : null;
+  const pick = (o: Record<string, unknown>) =>
+    (typeof o.file_id === 'string' && o.file_id) ||
+    (typeof o.fileId === 'string' && o.fileId) ||
+    (typeof o.id === 'string' && o.id) ||
+    (typeof o.genome_file_id === 'string' && o.genome_file_id) ||
+    '';
+
+  const fileId = pick(raw) || (nested ? pick(nested) : '');
+  const url = typeof raw.url === 'string' ? raw.url : '';
+  const fields = raw.fields;
+  if (!fileId || !url) {
+    throw new Error(
+      'Invalid presigned upload response from SelfDecode (missing file id or upload URL). ' +
+        'Check the upload-file API response shape.',
+    );
+  }
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
+    throw new Error(
+      'Invalid presigned upload response from SelfDecode (missing S3 form fields).',
+    );
+  }
+  const stringFields: Record<string, string> = {};
+  for (const [k, v] of Object.entries(fields as Record<string, unknown>)) {
+    stringFields[k] = v == null ? '' : String(v);
+  }
+  return { url, fields: stringFields, file_id: fileId };
+}
+
 export interface GenomeFileListItem {
   id: string;
   filename: string;
@@ -261,13 +322,13 @@ class SelfDecodeAPI {
         data: result.data,
       };
       console.error('API request failed:', errorDetails);
-      const data = result.data as Record<string, unknown> | undefined;
+      const data = result.data;
+      const formatted = formatSelfDecodeErrorData(data);
       throw new Error(
-        (typeof data?.detail === 'string' && data.detail) ||
-        (typeof data?.message === 'string' && data.message) ||
-        (typeof result.error === 'string' && result.error) ||
-        (typeof result.statusText === 'string' && result.statusText) ||
-        JSON.stringify(errorDetails)
+        formatted ||
+          (typeof result.error === 'string' && result.error) ||
+          (typeof result.statusText === 'string' && result.statusText) ||
+          `SelfDecode API error (HTTP ${String(result.status)})`
       );
     }
 
@@ -390,7 +451,8 @@ class SelfDecodeAPI {
 
   async getPresignedUploadUrl(): Promise<PresignedPostURL> {
     try {
-      return await this.proxyRequest('upload_file_create');
+      const data = await this.proxyRequest('upload_file_create');
+      return normalizePresignedUploadResponse(data);
     } catch (error) {
       console.error('Error getting presigned URL:', error);
       throw error;

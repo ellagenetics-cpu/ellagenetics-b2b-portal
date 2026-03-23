@@ -10,6 +10,11 @@ import { ProfileViewModal } from './ProfileViewModal';
 import { ProfileEditModal } from './ProfileEditModal';
 import { DeleteConfirmationModal } from './DeleteConfirmationModal';
 import { formatDistanceToNow } from '../../utils/date';
+import {
+  getPrimaryGenomeFileForProfile,
+  getPrimaryJobForProfile,
+  getProfileGenomeRowModel,
+} from '../../utils/profileGenomeStatus';
 import { selfDecodeAPI, CreateProfileResponse, GenomeFile } from '../../services/selfdecode';
 import { useToast } from '../../contexts/ToastContext';
 
@@ -125,11 +130,6 @@ export function Dashboard() {
     }
   };
 
-  const getJobForProfile = (profileId: string) => {
-    const jobs = genomeFileJobs.filter(job => job.profile_id === profileId);
-    return jobs.length > 0 ? jobs[0] : null;
-  };
-
   const handleDownloadGenomeFromTable = async (profileId: string | null) => {
     try {
       if (!profileId) {
@@ -147,26 +147,32 @@ export function Dashboard() {
 
   const handleDownloadGenome = async (profileId: string) => {
     try {
-      const job = getJobForProfile(profileId);
+      const job = getPrimaryJobForProfile(profileId, genomeFileJobs);
+      const file = getPrimaryGenomeFileForProfile(profileId, genomeFiles);
 
-      if (!job) {
+      if (!job && !file) {
         alert('No genome file found for this profile. Please upload a genome file first.');
         return;
       }
 
-      if (job.status === 'waiting_file_processing') {
-        alert('The genome file is still being processed. Please wait until processing is complete.');
-        return;
-      }
+      if (job) {
+        if (job.status === 'waiting_file_processing') {
+          alert('The genome file is still being processed. Please wait until processing is complete.');
+          return;
+        }
 
-      if (job.status === 'failed_file_processing') {
-        alert(`The genome file processing failed: ${job.error || 'Unknown error'}. Please upload a new file.`);
-        return;
-      }
+        if (job.status === 'failed_file_processing') {
+          alert(`The genome file processing failed: ${job.error || 'Unknown error'}. Please upload a new file.`);
+          return;
+        }
 
-      const jobDetails = await selfDecodeAPI.getGenomeFileJob(job.id);
+        const jobDetails = await selfDecodeAPI.getGenomeFileJob(job.id);
 
-      if (jobDetails.status !== 'file_processed') {
+        if (jobDetails.status !== 'file_processed') {
+          alert('The genome file is not ready for download yet.');
+          return;
+        }
+      } else if (file && file.status !== 'COMPLETED') {
         alert('The genome file is not ready for download yet.');
         return;
       }
@@ -227,6 +233,7 @@ export function Dashboard() {
         showSuccess('Profile deleted successfully');
         setPendingDeleteId(null);
         fetchProfiles();
+        fetchGenomeFiles();
       } catch (error) {
         console.error('Error deleting profile:', error);
         if (deleteToastIdRef.current) {
@@ -363,9 +370,9 @@ export function Dashboard() {
 
       const matchesSex = profileSexFilter === 'all' || profile.sex === profileSexFilter;
 
-      const job = getJobForProfile(profile.id);
-      const jobStatus = job ? job.status : 'no_job';
-      const matchesJobStatus = profileJobStatusFilter === 'all' || jobStatus === profileJobStatusFilter;
+      const genomeRow = getProfileGenomeRowModel(profile.id, genomeFileJobs, genomeFiles);
+      const matchesJobStatus =
+        profileJobStatusFilter === 'all' || genomeRow.filterKey === profileJobStatusFilter;
 
       return matchesSearch && matchesSex && matchesJobStatus;
     });
@@ -399,7 +406,16 @@ export function Dashboard() {
     });
 
     return filtered;
-  }, [profiles, profileSearch, profileSexFilter, profileJobStatusFilter, profileSortField, profileSortDirection, genomeFileJobs]);
+  }, [
+    profiles,
+    profileSearch,
+    profileSexFilter,
+    profileJobStatusFilter,
+    profileSortField,
+    profileSortDirection,
+    genomeFileJobs,
+    genomeFiles,
+  ]);
 
   const filteredAndSortedGenomeFiles = useMemo(() => {
     let filtered = genomeFiles.filter(file => {
@@ -681,8 +697,13 @@ export function Dashboard() {
                 <span>Create Profile</span>
               </button>
               <button
-                onClick={fetchProfiles}
+                type="button"
+                onClick={() => {
+                  fetchProfiles();
+                  fetchGenomeFiles();
+                }}
                 disabled={profilesLoading}
+                title="Refresh profiles and genome file list"
                 className="text-primary hover:text-primary-dark transition disabled:opacity-50"
               >
                 <RefreshCw className={`w-5 h-5 ${profilesLoading ? 'animate-spin' : ''}`} />
@@ -714,8 +735,8 @@ export function Dashboard() {
               onChange={(e) => setProfileJobStatusFilter(e.target.value)}
               className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent"
             >
-              <option value="all">All Job Statuses</option>
-              <option value="no_job">No Job</option>
+              <option value="all">All genome statuses</option>
+              <option value="no_job">No genome file</option>
               <option value="waiting_file_processing">Processing</option>
               <option value="file_processed">Processed</option>
               <option value="failed_file_processing">Failed</option>
@@ -786,7 +807,7 @@ export function Dashboard() {
                     </div>
                   </th>
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                    Job Status
+                    Genome status
                   </th>
                   <th
                     onClick={() => handleProfileSort('created_at')}
@@ -801,7 +822,11 @@ export function Dashboard() {
               </thead>
               <tbody className="bg-white divide-y divide-gray-200">
                 {paginatedProfiles.map((profile) => {
-                  const job = getJobForProfile(profile.id);
+                  const genomeRow = getProfileGenomeRowModel(
+                    profile.id,
+                    genomeFileJobs,
+                    genomeFiles,
+                  );
                   return (
                     <tr key={profile.id} className="hover:bg-gray-50 transition">
                       <td className="px-6 py-4 whitespace-nowrap">
@@ -843,12 +868,18 @@ export function Dashboard() {
                                     handleUploadGenome(profile);
                                     setOpenDropdownId(null);
                                   }}
-                                  className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 flex items-center space-x-2"
+                                  disabled={genomeRow.hasLinkedGenome}
+                                  title={
+                                    genomeRow.hasLinkedGenome
+                                      ? 'This profile already has a genome file linked in SelfDecode.'
+                                      : undefined
+                                  }
+                                  className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 flex items-center space-x-2 disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
                                   <Upload className="w-4 h-4" />
                                   <span>Upload Genome File</span>
                                 </button>
-                                {job?.status === 'file_processed' && (
+                                {genomeRow.canDownloadProcessedGenome && (
                                   <button
                                     onClick={() => {
                                       handleDownloadGenome(profile.id);
@@ -895,24 +926,25 @@ export function Dashboard() {
                         {profile.birth_year}
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap">
-                        {job ? (
+                        {genomeRow.badgeClass === 'muted' ? (
+                          <span className="text-xs text-gray-400">{genomeRow.badgeLabel}</span>
+                        ) : (
                           <span
+                            title={
+                              genomeRow.job
+                                ? undefined
+                                : 'From genome file record (no active processing job in list)'
+                            }
                             className={`px-3 py-1 inline-flex text-xs leading-5 font-medium rounded-full ${
-                              job.status === 'file_processed'
+                              genomeRow.badgeClass === 'success'
                                 ? 'bg-green-100 text-green-800'
-                                : job.status === 'waiting_file_processing'
-                                ? 'bg-yellow-100 text-yellow-800'
-                                : 'bg-red-100 text-red-800'
+                                : genomeRow.badgeClass === 'warning'
+                                  ? 'bg-yellow-100 text-yellow-800'
+                                  : 'bg-red-100 text-red-800'
                             }`}
                           >
-                            {job.status === 'file_processed'
-                              ? 'Processed'
-                              : job.status === 'waiting_file_processing'
-                              ? 'Processing'
-                              : 'Failed'}
+                            {genomeRow.badgeLabel}
                           </span>
-                        ) : (
-                          <span className="text-xs text-gray-400">No job</span>
                         )}
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
@@ -1158,7 +1190,8 @@ export function Dashboard() {
       {showProfileViewModal && selectedProfile && (
         <ProfileViewModal
           profileId={selectedProfile.id}
-          job={getJobForProfile(selectedProfile.id)}
+          job={getPrimaryJobForProfile(selectedProfile.id, genomeFileJobs)}
+          genomeFile={getPrimaryGenomeFileForProfile(selectedProfile.id, genomeFiles)}
           onClose={() => {
             setShowProfileViewModal(false);
             setSelectedProfile(null);

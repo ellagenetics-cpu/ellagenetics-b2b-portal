@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { X, User, Mail, Calendar, Ruler, Weight, Globe, Activity, FileText, Trash2 } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
 import { supabase } from '../../lib/supabase';
-import { selfDecodeAPI, CreateProfileResponse } from '../../services/selfdecode';
+import { selfDecodeAPI, CreateProfileResponse, GenomeFile } from '../../services/selfdecode';
 import { GenomeFileJobStatus } from '../../types/database';
 import { formatDistanceToNow } from '../../utils/date';
 
@@ -11,9 +11,17 @@ interface ProfileViewModalProps {
   onClose: () => void;
   onDelete?: () => void;
   job?: GenomeFileJobStatus | null;
+  /** When SelfDecode lists a genome file but no genome-file-job row, status is derived from here. */
+  genomeFile?: GenomeFile | null;
 }
 
-export function ProfileViewModal({ profileId, onClose, onDelete, job }: ProfileViewModalProps) {
+export function ProfileViewModal({
+  profileId,
+  onClose,
+  onDelete,
+  job,
+  genomeFile,
+}: ProfileViewModalProps) {
   const { showSuccess, showError } = useToast();
   const [profile, setProfile] = useState<CreateProfileResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -83,28 +91,50 @@ export function ProfileViewModal({ profileId, onClose, onDelete, job }: ProfileV
   };
 
   const getJobStatusBadge = () => {
-    if (!job) {
-      return <span className="text-sm text-gray-500">No genome file uploaded</span>;
+    if (job) {
+      const statusConfig = {
+        file_processed: { bg: 'bg-green-100', text: 'text-green-800', label: 'Processed' },
+        waiting_file_processing: { bg: 'bg-yellow-100', text: 'text-yellow-800', label: 'Processing' },
+        failed_file_processing: { bg: 'bg-red-100', text: 'text-red-800', label: 'Failed' },
+      };
+      const config = statusConfig[job.status];
+      return (
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center space-x-2">
+            <span className={`px-3 py-1 rounded-full text-sm font-medium ${config.bg} ${config.text}`}>
+              {config.label}
+            </span>
+            {job.file_chipset && (
+              <span className="text-sm text-gray-600">({job.file_chipset})</span>
+            )}
+          </div>
+          <span className="text-xs text-gray-500">Processing job</span>
+        </div>
+      );
     }
 
-    const statusConfig = {
-      file_processed: { bg: 'bg-green-100', text: 'text-green-800', label: 'Processed' },
-      waiting_file_processing: { bg: 'bg-yellow-100', text: 'text-yellow-800', label: 'Processing' },
-      failed_file_processing: { bg: 'bg-red-100', text: 'text-red-800', label: 'Failed' },
-    };
+    if (genomeFile) {
+      const done = genomeFile.status === 'COMPLETED';
+      const failed = genomeFile.status === 'UPLOAD_ERROR' || genomeFile.status === 'ERROR';
+      const label = done ? 'Processed' : failed ? 'Failed' : 'Processing';
+      const bg = done ? 'bg-green-100' : failed ? 'bg-red-100' : 'bg-yellow-100';
+      const text = done ? 'text-green-800' : failed ? 'text-red-800' : 'text-yellow-800';
+      return (
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center space-x-2">
+            <span className={`px-3 py-1 rounded-full text-sm font-medium ${bg} ${text}`}>
+              {label}
+            </span>
+            <span className="text-xs font-mono text-gray-500">{genomeFile.status}</span>
+          </div>
+          <span className="text-xs text-gray-500">
+            Genome file on file — processing job may no longer appear in the jobs list after completion.
+          </span>
+        </div>
+      );
+    }
 
-    const config = statusConfig[job.status];
-
-    return (
-      <div className="flex items-center space-x-2">
-        <span className={`px-3 py-1 rounded-full text-sm font-medium ${config.bg} ${config.text}`}>
-          {config.label}
-        </span>
-        {job.file_chipset && (
-          <span className="text-sm text-gray-600">({job.file_chipset})</span>
-        )}
-      </div>
-    );
+    return <span className="text-sm text-gray-500">No genome file uploaded</span>;
   };
 
   if (loading) {
@@ -272,16 +302,21 @@ export function ProfileViewModal({ profileId, onClose, onDelete, job }: ProfileV
                 <div className="flex-1">
                   <p className="text-sm text-gray-500 mb-2">Processing Status</p>
                   {getJobStatusBadge()}
-                  {job && job.error && (
+                  {job?.error ? (
                     <div className="mt-3 bg-red-50 border border-red-200 rounded-lg p-3">
                       <p className="text-sm text-red-700">{job.error}</p>
                     </div>
-                  )}
-                  {job && job.finished_at && (
+                  ) : null}
+                  {job?.finished_at ? (
                     <p className="text-sm text-gray-500 mt-2">
                       Completed {formatDistanceToNow(job.finished_at)}
                     </p>
-                  )}
+                  ) : null}
+                  {genomeFile ? (
+                    <p className="text-sm text-gray-500 mt-2">
+                      File record updated {formatDistanceToNow(genomeFile.created_at)}
+                    </p>
+                  ) : null}
                 </div>
               </div>
             </div>

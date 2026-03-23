@@ -24,6 +24,7 @@ import {
   shortUuid,
   deliverableSummary,
   canDownloadPdf,
+  pdfDownloadUnavailableHint,
 } from '../../utils/reportJob';
 
 const STATUS_FILTER_OPTIONS: { value: '' | ReportJobStatusFilter; label: string }[] = [
@@ -199,8 +200,12 @@ export function Reports() {
                 setDesiredStatus(e.target.value as ReportRegenerateDesiredStatus)
               }
             >
-              <option value="report_generated">Report generated</option>
-              <option value="pdf_generated">PDF generated</option>
+              <option value="report_generated">
+                Analysis data only (no PDF file)
+              </option>
+              <option value="pdf_generated">
+                PDF file (download when ready)
+              </option>
             </select>
           </div>
           <button
@@ -412,7 +417,7 @@ export function Reports() {
                         ? new Date(job.created_at).toLocaleString()
                         : '—'}
                     </td>
-                    <td className="px-3 py-3">
+                    <td className="px-3 py-3 max-w-[9rem]">
                       {canDownloadPdf(job) ? (
                         <a
                           href={String(job.pdf_url)}
@@ -424,7 +429,16 @@ export function Reports() {
                           PDF
                         </a>
                       ) : (
-                        <span className="text-gray-400 text-xs">—</span>
+                        <span
+                          className="text-gray-500 text-xs leading-snug block"
+                          title={
+                            job.desired_status === 'report_generated'
+                              ? 'This job type stops at report data. Use Target "PDF file" and Generate reports to create a downloadable PDF.'
+                              : undefined
+                          }
+                        >
+                          {pdfDownloadUnavailableHint(job)}
+                        </span>
                       )}
                     </td>
                     <td className="px-3 py-3">
