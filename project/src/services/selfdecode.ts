@@ -241,6 +241,56 @@ export interface ReportJob {
   [key: string]: unknown;
 }
 
+/** SelfDecode `report.report_type` (catalog), from composed-profile-report. */
+export type ReportCatalogType =
+  | 'standard'
+  | 'trait'
+  | 'gene'
+  | 'combined'
+  | 'aggregate'
+  | 'non-genetic';
+
+/** SelfDecode `report.listing_type`, from composed-profile-report. */
+export type ReportListingType =
+  | 'medicinal'
+  | 'non-medicinal'
+  | 'category'
+  | 'experimental'
+  | 'disease'
+  | 'functional'
+  | 'custom';
+
+/** GET /report/{id}/ — catalog fields used when composed-profile-report fails. */
+export interface ReportCatalogRecord {
+  id?: string;
+  name?: string;
+  report_type?: ReportCatalogType | string;
+  listing_type?: ReportListingType | string;
+  slug?: string;
+  [key: string]: unknown;
+}
+
+/** GET /composed-report/{id}/ — ungenerated report template (non-personalized). */
+export type ComposedReport = ReportCatalogRecord;
+
+/** GET composed-profile-report — subset used for jobs table + filtering. */
+export interface ComposedProfileReport {
+  id?: string;
+  report_id?: string;
+  profile_id?: string;
+  status?: string;
+  report?: {
+    id?: string;
+    name?: string;
+    report_type?: ReportCatalogType | string;
+    listing_type?: ReportListingType | string;
+    slug?: string;
+    area?: string[];
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
 class SelfDecodeAPI {
   private proxyURL: string;
   private readonly functionsJwt: string;
@@ -576,6 +626,48 @@ class SelfDecodeAPI {
       return Array.isArray(data) ? data : [];
     } catch (error) {
       console.error('Error listing report jobs:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * GET /composed-profile-report/profile/{profile_id}/report/{report_id}/
+   * Personalized / generated report payload. For ungenerated templates use {@link getComposedReport}.
+   */
+  async getComposedProfileReport(
+    profileId: string,
+    reportId: string,
+  ): Promise<ComposedProfileReport> {
+    try {
+      return await this.proxyRequest('composed_profile_report_get', {
+        profile_id: profileId,
+        report_id: reportId,
+      });
+    } catch (error) {
+      console.error('Error loading composed profile report:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * GET /composed-report/{id}/ — non-personalized report details (ungenerated template).
+   * Prefer this before GET /report/{id}/ when composed-profile-report is unavailable.
+   */
+  async getComposedReport(reportId: string): Promise<ComposedReport> {
+    try {
+      return await this.proxyRequest('composed_report_get', { id: reportId });
+    } catch (error) {
+      console.error('Error loading composed report:', error);
+      throw error;
+    }
+  }
+
+  /** GET /report/{id}/ — static report metadata (last fallback for catalog column / filters). */
+  async getReportCatalog(reportId: string): Promise<ReportCatalogRecord> {
+    try {
+      return await this.proxyRequest('report_catalog_get', { id: reportId });
+    } catch (error) {
+      console.error('Error loading report catalog:', error);
       throw error;
     }
   }
