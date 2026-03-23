@@ -364,6 +364,39 @@ Deno.serve(async (req: Request) => {
         method = "POST";
         body = JSON.stringify(bodyData);
         break;
+      case "composed_profile_report_get": {
+        const pid = bodyData?.profile_id;
+        const rid = bodyData?.report_id;
+        if (!pid || !rid) {
+          throw new Error("composed_profile_report_get requires profile_id and report_id");
+        }
+        targetUrl =
+          `${SELFDECODE_RESOURCE_BASE_URL}/composed-profile-report/profile/${encodeURIComponent(String(pid))}/report/${encodeURIComponent(String(rid))}/`;
+        method = "GET";
+        break;
+      }
+      /** Non-personalized report template (ungenerated) — GET /composed-report/{id}/ */
+      case "composed_report_get": {
+        const rid = bodyData?.id;
+        if (!rid) {
+          throw new Error("composed_report_get requires id (report UUID)");
+        }
+        targetUrl =
+          `${SELFDECODE_RESOURCE_BASE_URL}/composed-report/${encodeURIComponent(String(rid))}/`;
+        method = "GET";
+        break;
+      }
+      /** GET /report/{id}/ — non-personalized report (last resort). */
+      case "report_catalog_get": {
+        const rid = bodyData?.id;
+        if (!rid) {
+          throw new Error("report_catalog_get requires id (report UUID)");
+        }
+        targetUrl =
+          `${SELFDECODE_RESOURCE_BASE_URL}/report/${encodeURIComponent(String(rid))}/`;
+        method = "GET";
+        break;
+      }
       default:
         throw new Error(`Unknown action: ${action}`);
     }
